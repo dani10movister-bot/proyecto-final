@@ -20,7 +20,7 @@ proyecto-final/
 ├── aplicacion/
 │   └── app.R      aplicación shiny (https://damoya.shinyapps.io/Proyecto_final/)
 ├── index.qmd      documento computacional (segunda entrega)
-└── index.html     documento generado por Render (segunda entrega)
+└── index.html     documento generado por Render (https://dani10movister-bot.github.io/proyecto-final/)
 ```
 
 ## Fuentes de los datos
