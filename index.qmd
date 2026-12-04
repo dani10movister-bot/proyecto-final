@@ -1,0 +1,634 @@
+---
+title: "Índice de calor y riesgo de estrés térmico ocupacional en Costa Rica"
+subtitle: "Proyecto final · PF-0953 Programación en R (2026-II)"
+author: "Daniela Moya Víquez"
+date: 2026-12-03
+lang: es
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    embed-resources: true
+    code-fold: true
+    code-summary: "Ver código"
+execute:
+  warning: false
+  message: false
+---
+
+# Resumen {.unnumbered}
+
+La enfermedad renal crónica de origen no tradicional (ERCnT) afecta sobre todo a hombres jóvenes que hacen trabajo físico al aire libre en la Región Chorotega de Costa Rica, y su principal desencadenante es el estrés térmico ocupacional. Este proyecto estima el índice de calor diurno de los 84 cantones del país para identificar cuándo y dónde es mayor el riesgo de estrés térmico. Se usaron las climatologías mensuales de temperatura máxima, temperatura mínima y presión de vapor de WorldClim 2.1 (1970-2000), promediadas por cantón, y los límites cantonales y provinciales del Instituto Geográfico Nacional, delimitados al territorio continental. A partir de la presión de vapor se estimó la humedad relativa; con ella y la temperatura máxima se calculó el índice de calor, que luego se clasificó en los cuatro niveles de riesgo de la OSHA. Los resultados se presentan en gráficos, tablas y mapas reproducibles, y en una aplicación web interactiva desarrollada con shiny. Marzo, abril y mayo son los meses de mayor riesgo, y abril es el mes crítico en casi todos los cantones. Guanacaste es la provincia más expuesta. En su mes crítico, 14 cantones alcanzan el nivel IV (peligro extremo) y 18 el nivel III (peligro). Casi todos los del nivel IV están en el litoral Pacífico de Guanacaste y Puntarenas, mientras que el Valle Central y las zonas montañosas se mantienen en el nivel I.
+
+```{r}
+#| label: carga-paquetes
+
+library(sf)
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(plotly)
+library(DT)
+library(leaflet)
+library(weathermetrics)
+```
+
+# Introducción
+
+El índice de calor expresa la sensación térmica que experimenta el cuerpo humano al combinar la temperatura del aire y la humedad relativa. Con humedad alta, el sudor se evapora con más dificultad y el cuerpo pierde capacidad de enfriarse, por lo que la misma temperatura se percibe más caliente y es más peligrosa (Anderson et al., 2013). En Costa Rica, la normativa de salud ocupacional reconoce la temperatura y la humedad relativa como las variables necesarias para evaluar la exposición al calor en el trabajo (Decreto N.º 39147-S-TSS, 2015).
+
+La exposición al calor no es solo un problema de comodidad. En Mesoamérica, la ERCnT afecta a miles de personas trabajadoras agrícolas, y la evidencia acumulada indica que el estrés térmico ocupacional es su principal desencadenante. Se han documentado cambios en la función renal y en los biomarcadores de hidratación en el curso de una misma jornada, así como una disminución de la función renal asociada al calor y a la carga de trabajo (Wesseling et al., 2020). En Costa Rica, el estudio de la Caja Costarricense de Seguro Social sobre la Región Chorotega encontró que la ERCnT tiende a ser mayor en hombres jóvenes que hacen trabajo físico y que se concentra en comunidades de Guanacaste (Caja Costarricense de Seguro Social \[CCSS\], 2014).
+
+Conocer la distribución del calor en el tiempo y en el territorio permite orientar la prevención hacia los meses y los cantones más expuestos. Para clasificar el riesgo se usan los cuatro niveles de la Administración de Seguridad y Salud Ocupacional de los Estados Unidos (OSHA).
+
+Este proyecto busca responder cinco preguntas:
+
+1.  **¿Cuándo?** ¿En qué meses del año es mayor la exposición al calor?
+2.  **¿Dónde?** ¿Cuál provincia tiene la mayor exposición al calor?
+3.  ¿Cuál es el nivel de riesgo de cada cantón del país?
+4.  ¿Cuáles son los 15 cantones más afectados?
+5.  **Pregunta espacial:** ¿en cuáles cantones, y en qué proporción del territorio de cada provincia, se concentran los niveles de riesgo más severos (III y IV) durante la jornada laboral diurna?
+
+# Datos y métodos
+
+## Fuentes de los datos
+
+Se usaron dos fuentes:
+
+- **Datos climáticos de WorldClim versión 2.1** (Fick y Hijmans, 2017), descargados con el paquete `geodata` (Hijmans et al., s. f.). Son climatologías mensuales, es decir, promedios del período 1970-2000 para cada mes, con una resolución de 2,5 minutos de arco. Se usaron tres variables: temperatura máxima, temperatura mínima y presión de vapor.
+- **Límites cantonales y provinciales del Instituto Geográfico Nacional** (IGN, s. f.), publicados en el Sistema Nacional de Información Territorial y tomados del repositorio de datos del curso en formato GeoPackage.
+
+```{r}
+#| label: lectura-datos
+
+# Capas del IGN, desde el repositorio del curso
+url_curso <- "https://raw.githubusercontent.com/pf0953-programacionr/2026-ii/main/datos/"
+cantones   <- st_read(paste0(url_curso, "cantones.gpkg"), quiet = TRUE)
+provincias <- st_read(paste0(url_curso, "provincias.gpkg"), quiet = TRUE)
+
+# Tabla climática por cantón, desde el repositorio de la tarea 3
+url_clima <- "https://raw.githubusercontent.com/dani10movister-bot/tarea-03/refs/heads/main/clima_costa_rica_mensual.csv"
+datos_crudos <- read_csv(url_clima, show_col_types = FALSE)
+
+n_cantones_original <- nrow(cantones)
+```
+
+## Descripción de los conjuntos de datos
+
+**Capa de cantones.** Es una capa vectorial con `r n_cantones_original` registros, uno por cantón, con geometría de tipo `r paste(unique(as.character(st_geometry_type(cantones))), collapse = ", ")` (multipolígonos). Su sistema de referencia de coordenadas (SRC) es `r st_crs(cantones)$Name` (EPSG:`r st_crs(cantones)$epsg`), la proyección cartográfica oficial de Costa Rica. Es una proyección Transversal de Mercator ajustada al país, con coordenadas en metros. Sus atributos principales son la provincia y el nombre del cantón. La capa de provincias tiene la misma estructura, con `r nrow(provincias)` registros, y se usa como referencia en los mapas.
+
+**Tabla climática.** Tiene `r nrow(datos_crudos)` registros, uno por cantón, y `r ncol(datos_crudos)` variables: la provincia, el cantón y 36 columnas climáticas (12 meses por cada una de las tres variables). Las temperaturas están en grados Celsius y la presión de vapor en kilopascales. La tabla no tiene geometría propia y se asocia con los cantones por nombre.
+
+## Preparación de los datos
+
+La preparación sigue cuatro pasos. Todos se ejecutan en este documento, salvo la extracción de los datos de WorldClim, que se hizo una sola vez en la tarea 3 y cuyo resultado se publicó como el archivo CSV descrito arriba.
+
+**1. Extracción de los datos climáticos.** Las capas globales de WorldClim se recortaron a la extensión de Costa Rica, y se calculó el promedio de cada capa mensual dentro de cada cantón. El código se muestra a continuación, pero no se ejecuta al procesar el documento, porque la descarga global es pesada y su resultado ya está publicado.
+
+```{r}
+#| label: origen-tabla-clima
+#| eval: false
+
+library(geodata)
+library(terra)
+
+ruta_clima <- "datos_clima"
+tmax_global <- worldclim_global(var = "tmax", res = 2.5, path = ruta_clima)
+tmin_global <- worldclim_global(var = "tmin", res = 2.5, path = ruta_clima)
+vap_global  <- worldclim_global(var = "vapr", res = 2.5, path = ruta_clima)
+
+bbox_cr <- ext(-86.5, -82.0, 8.0, 11.5)
+cantones_vect <- vect(st_transform(cantones, 4326))
+
+extraer <- function(capa, prefijo) {
+  valores <- extract(crop(capa, bbox_cr), cantones_vect, fun = mean, na.rm = TRUE) |>
+    select(-ID)
+  colnames(valores) <- paste0(prefijo, c("Ene", "Feb", "Mar", "Abr", "May", "Jun",
+                                         "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"))
+  valores
+}
+
+tabla_clima <- cantones |>
+  st_drop_geometry() |>
+  select(provincia, canton) |>
+  bind_cols(extraer(tmax_global, "Tmax_"),
+            extraer(tmin_global, "Tmin_"),
+            extraer(vap_global, "Vap_"))
+
+write_csv(tabla_clima, "clima_costa_rica_mensual.csv")
+```
+
+**2. Delimitación al territorio continental.** El estrés térmico ocupacional que se estudia ocurre en el territorio continental, donde vive y trabaja la población.Por eso se omitió la Isla del Coco, un parque nacional sin población permanente, situado a más de 500 km de la costa y sin datos de WorldClim. Como la isla no es un registro aparte, sino una parte del multipolígono del cantón de Puntarenas, no basta con eliminar una fila: las geometrías se recortaron con `st_crop()` a un rectángulo que abarca el territorio continental y sus islas costeras. Sin este paso, la isla dejaría la mitad de los mapas vacía y se sumaría al área de Puntarenas.
+
+```{r}
+#| label: delimitacion-continental
+
+rectangulo_continental <- st_bbox(
+  c(xmin = -86.2, ymin = 7.9, xmax = -82.3, ymax = 11.3),
+  crs = st_crs(4326)
+) |>
+  st_as_sfc() |>
+  st_transform(st_crs(cantones))
+
+cantones   <- st_crop(cantones, rectangulo_continental)
+provincias <- st_crop(provincias, rectangulo_continental)
+```
+
+El recorte conserva los `r nrow(cantones)` cantones; solo cambia la geometría de Puntarenas.
+
+**3. Cálculo del índice de calor y del nivel de riesgo.** WorldClim no proporciona la humedad relativa, pero esta puede estimarse como el cociente entre la presión de vapor real y la presión de vapor de saturación, que depende de la temperatura y se calcula con la aproximación estandarizada por la Organización Meteorológica Mundial (OMM, s. f.). El índice de calor se calculó con la función `heat.index()` del paquete `weathermetrics`, que implementa el algoritmo del Servicio Meteorológico Nacional de los Estados Unidos con sus factores de corrección (Anderson et al., 2013). Se usó la **temperatura máxima** mensual, porque el interés es el riesgo durante la jornada laboral diurna. Cada valor se clasificó según los umbrales de la OSHA:
+
+- Nivel I (precaución): menos de 32,8 °C.
+- Nivel II (precaución extrema): de 32,8 °C a 39,4 °C.
+- Nivel III (peligro): de 39,4 °C a 46,1 °C.
+- Nivel IV (peligro extremo): más de 46,1 °C.
+
+Para cada cantón se calcularon además el promedio anual del índice y su **mes crítico**, es decir, el mes en que alcanza su valor máximo. El nivel de riesgo de cada cantón corresponde a ese máximo, porque es el que indica el peor escenario al que se exponen las personas trabajadoras durante el año.
+
+```{r}
+#| label: calculo-indice-calor
+
+meses <- c("Ene", "Feb", "Mar", "Abr", "May", "Jun",
+           "Jul", "Ago", "Sep", "Oct", "Nov", "Dic")
+
+nombres_meses <- c(Ene = "enero", Feb = "febrero", Mar = "marzo", Abr = "abril",
+                   May = "mayo", Jun = "junio", Jul = "julio", Ago = "agosto",
+                   Sep = "septiembre", Oct = "octubre", Nov = "noviembre", Dic = "diciembre")
+
+niveles_osha <- c("Nivel I - Precaución", "Nivel II - Precaución extrema",
+                  "Nivel III - Peligro", "Nivel IV - Peligro extremo")
+
+colores_osha <- setNames(c("#9bc86e", "#fcf27c", "#eb7f35", "#e33224"), niveles_osha)
+
+clasificar_osha <- function(ic) {
+  cut(ic,
+      breaks = c(-Inf, 32.8, 39.4, 46.1, Inf),
+      labels = niveles_osha,
+      right = FALSE)
+}
+
+datos_calor <- datos_crudos |>
+  pivot_longer(
+    cols = -c(provincia, canton),
+    names_to = c(".value", "Mes"),
+    names_sep = "_"
+  ) |>
+  filter(!is.na(Tmax), !is.na(Tmin), !is.na(Vap)) |>
+  mutate(
+    Mes = factor(Mes, levels = meses),
+    T_Med   = (Tmax + Tmin) / 2,
+    es      = 0.6108 * exp((17.27 * T_Med) / (T_Med + 237.3)),
+    Humedad = pmin((Vap / es) * 100, 100),
+    Indice_Calor = heat.index(t = Tmax, rh = Humedad,
+                              temperature.metric = "celsius",
+                              output.metric = "celsius", round = 1),
+    Nivel_Riesgo = clasificar_osha(Indice_Calor)
+  )
+
+resumen_canton <- datos_calor |>
+  group_by(provincia, canton) |>
+  summarize(
+    Tmax_Anual   = mean(Tmax),
+    Hum_Anual    = mean(Humedad),
+    IC_Anual     = mean(Indice_Calor),
+    IC_Maximo    = max(Indice_Calor),
+    Mes_Critico  = Mes[which.max(Indice_Calor)],
+    Tmax_Critico = Tmax[which.max(Indice_Calor)],
+    Hum_Critico  = Humedad[which.max(Indice_Calor)],
+    .groups = "drop"
+  ) |>
+  mutate(Nivel_Riesgo = clasificar_osha(IC_Maximo))
+```
+
+**4. Unión con la capa de cantones.** El resumen por cantón se unió con la capa mediante una unión tabular (`left_join()`), con la provincia y el cantón como llaves. No es una unión espacial, porque no usa la posición de las geometrías sino la coincidencia de los nombres. La capa se colocó a la izquierda para que el resultado conserve la geometría. La unión se hizo en CRTM05, porque el paso siguiente mide el área de cada cantón con `st_area()`, y medir áreas en metros cuadrados requiere un SRC proyectado. Para el mapa web, el resultado se transformó a WGS84 (EPSG:4326), el SRC que requiere `leaflet`.
+
+```{r}
+#| label: union-tabular
+
+mapa_riesgo <- cantones |>
+  left_join(resumen_canton, by = c("provincia", "canton"))
+
+# Comprobación en ambas direcciones
+cantones_sin_datos <- cantones |>
+  st_drop_geometry() |>
+  anti_join(resumen_canton, by = c("provincia", "canton"))
+
+datos_sin_canton <- resumen_canton |>
+  anti_join(st_drop_geometry(cantones), by = c("provincia", "canton"))
+
+mapa_riesgo_wgs84 <- st_transform(mapa_riesgo, 4326)
+provincias_wgs84  <- st_transform(provincias, 4326)
+```
+
+La comprobación con `anti_join()` encontró `r nrow(cantones_sin_datos)` cantones de la capa sin datos climáticos y `r nrow(datos_sin_canton)` registros climáticos sin cantón, de modo que la unión es completa.
+
+```{r}
+#| label: funciones-auxiliares
+
+fmt <- function(x, d = 1) formatC(x, format = "f", digits = d)
+
+fuente_datos <- "Fuente: elaboración propia con datos de WorldClim 2.1 (Fick y Hijmans, 2017) e IGN."
+
+# Fuente al pie, controles en español y sin logotipo de plotly
+formato_plotly <- function(p) {
+  p |>
+    layout(
+      margin = list(b = 90),
+      annotations = list(
+        text = fuente_datos, showarrow = FALSE,
+        x = 0, y = -0.22, xref = "paper", yref = "paper",
+        xanchor = "left", yanchor = "top",
+        font = list(size = 10, color = "gray40")
+      )
+    ) |>
+    config(displaylogo = FALSE, locale = "es")
+}
+```
+
+## Aplicación web interactiva
+
+Los resultados de este documento pueden explorarse en una aplicación web desarrollada con `shiny` (Chang et al., s. f.) y publicada en shinyapps.io:
+
+(https://damoya.shinyapps.io/Proyecto_final/){.uri}
+
+Su código está en la carpeta `proyecto-final (aplicacion)` del repositorio del proyecto.
+
+![Vista de la aplicación web con todas las provincias y el período «Máximo anual».](Captura%20de%20pantalla%202026-12-03%20233149.png){#fig-aplicacion}
+
+**Preparación de los datos.** La aplicación repite la preparación descrita arriba una sola vez, antes de la interfaz. Además, simplifica las geometrías (tolerancia de 100 m en CRTM05) antes de transformarlas a WGS84, para que el mapa se dibuje con rapidez, y prepara 13 períodos por cantón: los 12 meses y el máximo anual.
+
+**Interfaz.** Está construida con `bslib`, con una página de barra lateral (`page_sidebar()`) y las salidas organizadas en tarjetas con encabezado. La barra lateral tiene tres controles de entrada, cuyas opciones se calculan a partir de los datos:
+
+- una **lista de selección de provincia**, con la opción «Todas»;
+- una **lista de selección de período**, con los 12 meses y la opción «Máximo anual (mes crítico)»;
+- **casillas de los cuatro niveles de riesgo** de la OSHA.
+
+**Reactividad.** Una sola expresión reactiva, `datos_filtrados()`, filtra los cantones según el período, la provincia y los niveles elegidos. Todas las salidas la comparten y se actualizan juntas. Cada salida empieza con `validate(need())`, de modo que, si una combinación de filtros no deja ningún cantón, la aplicación muestra un mensaje en lugar de un error.
+
+**Salidas.** La aplicación tiene:
+
+- cuatro **cajas de valor**: la cantidad de cantones mostrados, el índice de calor promedio, los cantones en niveles III y IV, y el índice más alto con su cantón y su mes;
+- un **mapa web** de `leaflet`, con los cantones coloreados por nivel de riesgo, etiquetas y ventanas emergentes, leyenda, tres mapas base, control de capas, barra de escala y un acercamiento automático a la zona filtrada;
+- dos **gráficos** de `plotly`: las barras de los 15 cantones con mayor índice y la evolución mensual del índice promedio de los cantones seleccionados, con los umbrales de la OSHA;
+- una **tabla** de `DT` con la temperatura, la humedad, el índice de calor y el nivel de riesgo de cada cantón.
+
+**Decisiones de diseño.** Los controles corresponden a las dimensiones de las preguntas. El período responde el «cuándo»: permite comparar la época seca con la lluviosa, o ver el peor escenario de cada cantón con el máximo anual. La provincia responde el «dónde» a escala regional. Las casillas de niveles responden la pregunta espacial, porque al dejar solo los niveles III y IV se aíslan los cantones en riesgo. Se usaron listas de selección porque las provincias y los meses son categorías excluyentes, y casillas porque los niveles pueden combinarse. El mapa usa los colores convencionales de la OSHA, que comunican la gravedad de forma intuitiva; el gráfico de barras ordena los cantones más afectados, y el de líneas muestra la variación anual, que el mapa no puede mostrar.
+
+# Resultados
+
+## ¿Cuándo es más peligroso el calor?
+
+```{r}
+#| label: fig-evolucion-mensual
+#| fig-cap: "Evolución mensual del índice de calor diurno, promedio nacional de los 84 cantones. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN."
+
+resumen_mensual <- datos_calor |>
+  group_by(Mes) |>
+  summarize(
+    IC_Promedio   = mean(Indice_Calor),
+    Tmax_Promedio = mean(Tmax),
+    Hum_Promedio  = mean(Humedad),
+    .groups = "drop"
+  )
+
+mes_mas_alto  <- resumen_mensual$Mes[which.max(resumen_mensual$IC_Promedio)]
+mes_mas_bajo  <- resumen_mensual$Mes[which.min(resumen_mensual$IC_Promedio)]
+
+g_lineas <- ggplot(resumen_mensual, aes(x = Mes, y = IC_Promedio, group = 1)) +
+  geom_line(color = "firebrick", linewidth = 1) +
+  geom_point(
+    aes(text = paste0(
+      "Mes: ", nombres_meses[as.character(Mes)],
+      "<br>Índice de calor: ", fmt(IC_Promedio), " °C",
+      "<br>Temperatura máxima: ", fmt(Tmax_Promedio), " °C",
+      "<br>Humedad relativa: ", fmt(Hum_Promedio), " %"
+    )),
+    color = "darkorange", size = 2.5
+  ) +
+  labs(
+    title = "Índice de calor diurno por mes (promedio nacional)",
+    x = "Mes",
+    y = "Índice de calor (°C)"
+  ) +
+  theme_minimal()
+
+ggplotly(g_lineas, tooltip = "text") |> formato_plotly()
+```
+
+La @fig-evolucion-mensual muestra que el índice de calor diurno sigue el ciclo de las estaciones. Sube desde enero, alcanza su máximo en `r nombres_meses[as.character(mes_mas_alto)]` (`r fmt(max(resumen_mensual$IC_Promedio))` °C en promedio nacional) y baja con la llegada de las lluvias, hasta su mínimo en `r nombres_meses[as.character(mes_mas_bajo)]` (`r fmt(min(resumen_mensual$IC_Promedio))` °C). Marzo, abril y mayo, el final de la época seca, son los meses de mayor peligro para quienes trabajan al aire libre. Abril es, además, el mes crítico de `r sum(resumen_canton$Mes_Critico == "Abr")` de los `r nrow(resumen_canton)` cantones.
+
+## ¿Dónde es más peligroso?
+
+```{r}
+#| label: fig-provincias
+#| fig-cap: "Índice de calor diurno promedio anual por provincia. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN."
+
+resumen_provincia <- datos_calor |>
+  group_by(provincia) |>
+  summarize(IC_Anual = mean(Indice_Calor), .groups = "drop") |>
+  arrange(desc(IC_Anual)) |>
+  mutate(provincia = reorder(provincia, IC_Anual))
+
+g_barras <- ggplot(resumen_provincia,
+                   aes(x = IC_Anual, y = provincia, fill = IC_Anual,
+                       text = paste0("Provincia: ", provincia,
+                                     "<br>Índice de calor anual: ", fmt(IC_Anual), " °C"))) +
+  geom_col() +
+  scale_fill_viridis_c(option = "magma", direction = -1) +
+  labs(
+    title = "Índice de calor diurno promedio anual por provincia",
+    x = "Índice de calor (°C)",
+    y = NULL
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+ggplotly(g_barras, tooltip = "text") |> formato_plotly()
+```
+
+Según la @fig-provincias, **`r as.character(resumen_provincia$provincia[1])` es la provincia más expuesta**, con un índice de calor promedio anual de `r fmt(resumen_provincia$IC_Anual[1])` °C, que la ubica en promedio en el nivel III durante todo el año. Le siguen `r as.character(resumen_provincia$provincia[2])` y `r as.character(resumen_provincia$provincia[3])`, las otras dos provincias con amplias zonas costeras y de bajura. Cartago, por su altitud, tiene el valor más bajo (`r fmt(min(resumen_provincia$IC_Anual))` °C). Este resultado coincide con la concentración de la ERCnT en la Región Chorotega documentada por la CCSS (2014).
+
+## Nivel de riesgo de cada cantón
+
+```{r}
+#| label: conteo-niveles
+
+conteo_niveles <- resumen_canton |> count(Nivel_Riesgo, .drop = FALSE)
+n_nivel <- function(i) conteo_niveles$n[conteo_niveles$Nivel_Riesgo == niveles_osha[i]]
+
+cantones_iv  <- resumen_canton |> filter(Nivel_Riesgo == niveles_osha[4]) |> arrange(desc(IC_Maximo))
+cantones_iii <- resumen_canton |> filter(Nivel_Riesgo == niveles_osha[3]) |> arrange(desc(IC_Maximo))
+```
+
+```{r}
+#| label: fig-mapa-estatico
+#| fig-cap: "Nivel de riesgo de estrés térmico ocupacional por cantón, según el índice de calor diurno de su mes crítico. Territorio continental, CRTM05. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN."
+#| fig-height: 7
+
+limites_cr <- st_bbox(mapa_riesgo)
+
+ggplot() +
+  geom_sf(data = mapa_riesgo, aes(fill = Nivel_Riesgo), color = "gray30", linewidth = 0.1) +
+  geom_sf(data = provincias, fill = NA, color = "black", linewidth = 0.4) +
+  scale_fill_manual(
+    values = colores_osha,
+    drop = FALSE,
+    na.value = "gray80",
+    name = "Nivel de riesgo (OSHA)"
+  ) +
+  coord_sf(
+    crs = 8908,
+    xlim = limites_cr[c("xmin", "xmax")],
+    ylim = limites_cr[c("ymin", "ymax")],
+    expand = FALSE
+  ) +
+  labs(
+    title = "Riesgo de estrés térmico ocupacional por cantón",
+    subtitle = "Índice de calor diurno del mes crítico",
+    caption = fuente_datos
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "bottom",
+    legend.direction = "vertical",
+    plot.title = element_text(face = "bold")
+  )
+```
+
+La @fig-mapa-estatico muestra un patrón ligado a la altitud. Los `r n_nivel(1)` cantones en el nivel I corresponden al Valle Central y a las zonas montañosas, incluidos todos los de Cartago. En el otro extremo, **`r n_nivel(4)` cantones alcanzan el nivel IV**, el de peligro extremo, y otros `r n_nivel(3)` el nivel III. Los `r n_nivel(2)` cantones del nivel II ocupan la transición entre las bajuras y las zonas altas.
+
+```{r}
+#| label: fig-dispersion
+#| fig-cap: "Temperatura máxima y humedad relativa del mes crítico de cada cantón, según su nivel de riesgo. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN."
+
+g_dispersion <- ggplot(resumen_canton, aes(
+  x = Tmax_Critico,
+  y = Hum_Critico,
+  color = Nivel_Riesgo,
+  text = paste0(
+    "Cantón: ", canton, " (", provincia, ")",
+    "<br>Mes crítico: ", nombres_meses[as.character(Mes_Critico)],
+    "<br>Temperatura máxima: ", fmt(Tmax_Critico), " °C",
+    "<br>Humedad relativa: ", fmt(Hum_Critico), " %",
+    "<br>Índice de calor: ", fmt(IC_Maximo), " °C"
+  )
+)) +
+  geom_point(alpha = 0.85, size = 2.8) +
+  scale_color_manual(values = colores_osha, drop = FALSE) +
+  labs(
+    title = "Temperatura, humedad y nivel de riesgo en el mes crítico",
+    x = "Temperatura máxima (°C)",
+    y = "Humedad relativa (%)",
+    color = "Nivel de riesgo (OSHA)"
+  ) +
+  theme_minimal()
+
+ggplotly(g_dispersion, tooltip = "text") |> formato_plotly()
+```
+
+La @fig-dispersion ayuda a entender por qué. Cada punto es un cantón en su mes crítico. La temperatura máxima y la humedad relativa guardan una relación inversa: los cantones de montaña, con temperaturas máximas menores de 28 °C, tienen humedades más altas, de 80 % a 90 %, pero se mantienen en el nivel I. Los cantones de los niveles III y IV superan los 30 °C de temperatura máxima, con humedades de entre 66 % y 84 %. La temperatura es, por lo tanto, el factor que más empuja el índice hacia los niveles de peligro, y la humedad lo amplifica: entre dos cantones con una temperatura similar, el más húmedo alcanza un nivel mayor.
+
+## Los cantones más afectados
+
+```{r}
+#| label: tbl-cantones-prioritarios
+#| tbl-cap: "Los 15 cantones con mayor índice de calor diurno promedio anual. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN."
+
+resumen_canton |>
+  arrange(desc(IC_Anual)) |>
+  slice_head(n = 15) |>
+  transmute(
+    `Cantón` = canton,
+    Provincia = provincia,
+    `Temperatura máxima anual (°C)` = round(Tmax_Anual, 1),
+    `Humedad anual (%)` = round(Hum_Anual, 1),
+    `Índice de calor anual (°C)` = round(IC_Anual, 1),
+    `Índice de calor máximo (°C)` = IC_Maximo,
+    `Mes crítico` = nombres_meses[as.character(Mes_Critico)],
+    `Nivel de riesgo` = Nivel_Riesgo
+  ) |>
+  datatable(
+    rownames = FALSE,
+    options = list(
+      pageLength = 15,
+      dom = "tip",
+      language = list(url = "https://cdn.datatables.net/plug-ins/1.10.11/i18n/Spanish.json")
+    )
+  )
+```
+
+En la @tbl-cantones-prioritarios, los cantones de Guanacaste ocupan los primeros lugares: Carrillo, Nicoya, Santa Cruz y Nandayure registran índices anuales de entre 43 °C y 44 °C. Completan la lista Orotina, varios cantones del litoral de Puntarenas, y Cañas y Abangares. Catorce de estos 15 cantones alcanzan el nivel IV en su mes crítico; solo Cañas se queda en el nivel III.
+
+## Pregunta espacial: concentración de los niveles III y IV
+
+```{r}
+#| label: fig-mapa-interactivo
+#| fig-cap: "Mapa interactivo del nivel de riesgo de estrés térmico ocupacional por cantón. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN; mapas base de OpenStreetMap, Carto y Esri."
+
+paleta_riesgo <- colorFactor(palette = unname(colores_osha), levels = niveles_osha)
+
+etiquetas <- paste0(
+  "<strong>", mapa_riesgo_wgs84$canton, "</strong> (", mapa_riesgo_wgs84$provincia, ")<br>",
+  "Índice de calor máximo: ", fmt(mapa_riesgo_wgs84$IC_Maximo), " °C<br>",
+  "Mes crítico: ", nombres_meses[as.character(mapa_riesgo_wgs84$Mes_Critico)], "<br>",
+  mapa_riesgo_wgs84$Nivel_Riesgo
+) |> lapply(htmltools::HTML)
+
+leaflet() |>
+  setView(lng = -84.2, lat = 9.7, zoom = 7) |>
+  addProviderTiles(providers$OpenStreetMap, group = "OpenStreetMap") |>
+  addProviderTiles(providers$Esri.WorldImagery, group = "Esri Satélite") |>
+  addPolygons(
+    data = mapa_riesgo_wgs84,
+    fillColor = ~paleta_riesgo(Nivel_Riesgo),
+    fillOpacity = 0.8,
+    color = "gray30",
+    weight = 0.6,
+    label = etiquetas,
+    highlightOptions = highlightOptions(weight = 3, color = "white", bringToFront = TRUE),
+    group = "Riesgo térmico"
+  ) |>
+  addPolygons(
+    data = provincias_wgs84,
+    fill = FALSE,
+    color = "black",
+    weight = 1.5,
+    group = "Provincias"
+  ) |>
+  addLegend(
+    position = "bottomright",
+    pal = paleta_riesgo,
+    values = niveles_osha,
+    title = "Nivel de riesgo (OSHA)",
+    opacity = 1
+  ) |>
+  addLayersControl(
+    baseGroups = c("OpenStreetMap", "Carto Positron", "Esri Satélite"),
+    overlayGroups = c("Riesgo térmico", "Provincias"),
+    options = layersControlOptions(collapsed = FALSE)
+  ) |>
+  addScaleBar(position = "bottomleft", options = scaleBarOptions(imperial = FALSE))
+```
+
+El mapa interactivo (@fig-mapa-interactivo) muestra que el nivel IV se extiende a lo largo del litoral Pacífico, desde la península de Nicoya hasta la Zona Sur, y que el nivel III domina el interior de Guanacaste, las llanuras del norte y el Caribe. Con la capa satelital se observa que varias de estas zonas coinciden con llanuras agrícolas, como las áreas cañeras de Guanacaste.
+
+```{r}
+#| label: tbl-resumen-provincia
+#| tbl-cap: "Cantones y área en los niveles de riesgo III y IV, por provincia. Áreas del territorio continental, medidas en CRTM05. Fuente: elaboración propia con datos de WorldClim 2.1 e IGN."
+
+resumen_provincia_riesgo <- mapa_riesgo |>
+  mutate(
+    Area_km2 = as.numeric(st_area(mapa_riesgo)) / 1e6,
+    Riesgo_alto = Nivel_Riesgo %in% niveles_osha[3:4]
+  ) |>
+  st_drop_geometry() |>
+  group_by(provincia) |>
+  summarize(
+    Cantones = n(),
+    Nivel_III = sum(Nivel_Riesgo == niveles_osha[3], na.rm = TRUE),
+    Nivel_IV  = sum(Nivel_Riesgo == niveles_osha[4], na.rm = TRUE),
+    Area_total = sum(Area_km2),
+    Area_alta  = sum(Area_km2[Riesgo_alto]),
+    .groups = "drop"
+  ) |>
+  mutate(Porc_alta = 100 * Area_alta / Area_total) |>
+  arrange(desc(Porc_alta))
+
+pct_nacional <- 100 * sum(resumen_provincia_riesgo$Area_alta) /
+  sum(resumen_provincia_riesgo$Area_total)
+
+resumen_provincia_riesgo |>
+  mutate(across(c(Area_total, Area_alta), \(x) round(x)),
+         Porc_alta = round(Porc_alta, 1)) |>
+  knitr::kable(
+    col.names = c("Provincia", "Cantones", "Cantones en nivel III",
+                  "Cantones en nivel IV", "Área total (km²)",
+                  "Área en niveles III y IV (km²)", "Área en niveles III y IV (%)"),
+    format.args = list(big.mark = " ")
+  )
+```
+
+Según la @tbl-resumen-provincia, los cantones en los niveles III y IV abarcan `r fmt(pct_nacional)` % del territorio continental. `r resumen_provincia_riesgo$provincia[1]` es la provincia con la mayor proporción de su área en esos niveles (`r fmt(resumen_provincia_riesgo$Porc_alta[1])` %), mientras que Cartago no tiene ningún cantón en riesgo alto.
+
+# Discusión y conclusiones
+
+## Respuestas a las preguntas
+
+1.  **¿Cuándo?** El riesgo de estrés térmico es mayor en marzo, abril y mayo, al final de la época seca, y abril es el mes crítico en casi todos los cantones. Es el período en el que las medidas de hidratación, sombra y descanso deberían intensificarse.
+2.  **¿Dónde?** Guanacaste es la provincia con la mayor exposición sostenida al calor, seguida por Puntarenas y Limón. Este resultado es consistente con la concentración de la ERCnT en la Región Chorotega (CCSS, 2014).
+3.  **Nivel de cada cantón.** En su mes crítico, `r n_nivel(1)` cantones están en el nivel I, `r n_nivel(2)` en el nivel II, `r n_nivel(3)` en el nivel III y `r n_nivel(4)` en el nivel IV. La distribución depende sobre todo de la altitud, a través de la temperatura máxima.
+4.  **Los más afectados.** Los 15 cantones con mayor índice anual están en las llanuras del Pacífico, encabezados por Carrillo, Nicoya, Santa Cruz y Nandayure, y 14 de ellos alcanzan el nivel IV.
+5.  **Pregunta espacial.** Los niveles más severos se concentran en el litoral Pacífico y en las bajuras del norte y del Caribe. Los `r n_nivel(4)` cantones del nivel IV son: `r paste0(cantones_iv$canton, " (", cantones_iv$provincia, ")", collapse = ", ")`. Todos, excepto Orotina, pertenecen a Guanacaste o Puntarenas. En conjunto con los `r n_nivel(3)` cantones del nivel III, abarcan `r fmt(pct_nacional)` % del territorio continental.
+
+Varias de estas áreas coinciden con zonas de producción agrícola intensiva, como la caña de azúcar, donde se hace trabajo físico extenuante a la intemperie. Esta coincidencia es consistente con la relación entre el estrés térmico ocupacional y la ERCnT descrita por Wesseling et al. (2020), aunque este análisis no la demuestra estadísticamente: para ello se necesitarían datos de casos por cantón.
+
+## Limitaciones
+
+Los datos de WorldClim son una climatología histórica (1970-2000), por lo que no reflejan las olas de calor recientes ni el efecto del cambio climático en las últimas décadas; es probable que el riesgo actual sea mayor que el estimado. Además, al tratarse de promedios mensuales, los episodios diarios de calor extremo pueden superar los niveles calculados.
+
+El promedio por cantón esconde los microclimas. Una persona que trabaja en una zona baja de un cantón montañoso puede estar expuesta a condiciones más severas que las que indica el promedio.
+
+La humedad relativa se estimó con la temperatura media mensual y se combinó con la temperatura máxima. Como la humedad relativa disminuye cuando sube la temperatura, esta combinación puede sobrestimar el índice en las horas más calientes del día. Por último, el índice de calor no considera la radiación solar directa ni la carga de trabajo, que aumentan el estrés térmico real.
+
+## Mejoras posibles de la aplicación
+
+La aplicación podría mejorarse de varias formas:
+
+- incorporar datos climáticos recientes o diarios, con un control de rango de fechas, para analizar olas de calor concretas;
+- agregar la población o la cantidad de personas trabajadoras agrícolas por cantón, para estimar cuántas personas están expuestas en cada nivel;
+- incluir datos de casos de ERCnT por cantón, para explorar la relación con el índice de calor.
+
+# Referencias {.unnumbered}
+
+```{=html}
+<style>
+.sangria-francesa p {
+  padding-left: 36px;
+  text-indent: -36px;
+  margin-bottom: 1em;
+}
+</style>
+```
+
+::: sangria-francesa
+Anderson, G. B., Bell, M. L., & Peng, R. D. (2013). Methods to calculate the heat index as an exposure metric in environmental health research. *Environmental Health Perspectives, 121*(10), 1111-1119. <https://doi.org/10.1289/ehp.1206273>
+
+Caja Costarricense de Seguro Social. (2014). *Factores asociados a enfermedad renal crónica, Región Chorotega: Informe final de resultados*. Ministerio de Salud de Costa Rica. <https://www.ministeriodesalud.go.cr/index.php/biblioteca-de-archivos-left/documentos-ministerio-de-salud/tecno-ciencia/inventario-de-enfermedad-renal-cronica-no-tradicional-ercnt/estudios-de-ercnt-situacion-de-la-problematica-en-costa-rica/9654-factores-asociados-a-enfermedad-renal-cronica-region-chorotega-ccss/file>
+
+Chang, W., Cheng, J., Allaire, J. J., Sievert, C., Schloerke, B., Xie, Y., Allen, J., McPherson, J., Dipert, A., & Borges, B. (s. f.). *shiny: Web application framework for R* \[Paquete de R\]. <https://CRAN.R-project.org/package=shiny>
+
+Cheng, J., Schloerke, B., Karambelkar, B., & Xie, Y. (s. f.). *leaflet: Create interactive web maps with the JavaScript «Leaflet» library* \[Paquete de R\]. <https://CRAN.R-project.org/package=leaflet>
+
+Fick, S. E., & Hijmans, R. J. (2017). WorldClim 2: New 1-km spatial resolution climate surfaces for global land areas. *International Journal of Climatology, 37*(12), 4302-4315. <https://doi.org/10.1002/joc.5086>
+
+Hijmans, R. J., Barbosa, M., Ghosh, A., & Mandel, A. (s. f.). *geodata: Download geographic data* \[Paquete de R\]. <https://CRAN.R-project.org/package=geodata>
+
+Instituto Geográfico Nacional. (s. f.). *Límites cantonales y provinciales de Costa Rica* \[Conjunto de datos geoespaciales\]. Sistema Nacional de Información Territorial. <https://www.snitcr.go.cr/>
+
+Organización Meteorológica Mundial. (s. f.). *Guía de instrumentos y métodos de observación, volumen I: Medición de variables meteorológicas* (OMM-N.º 8). <https://library.wmo.int/viewer/68714/>
+
+Pebesma, E. (2018). Simple features for R: Standardized support for spatial vector data. *The R Journal, 10*(1), 439-446. <https://doi.org/10.32614/RJ-2018-009>
+
+Presidencia de la República, Ministerio de Salud, & Ministerio de Trabajo y Seguridad Social. (2015, 23 de septiembre). Decreto Ejecutivo N.º 39147-S-TSS: Reglamento para la contratación de servicios de medicina del trabajo y seguridad e higiene en el trabajo. *La Gaceta*, (185), Alcance 75. <http://www.pgrweb.go.cr/scij/Busqueda/Normativa/Normas/nrm_texto_completo.aspx?param1=NRTC&nValor1=1&nValor2=80290>
+
+Sievert, C. (2020). *Interactive web-based data visualization with R, plotly, and shiny*. Chapman and Hall/CRC. <https://plotly-r.com>
+
+Wesseling, C., Glaser, J., Rodríguez-Guzmán, J., Weiss, I., Lucas, R., Peraza, S., Soares da Silva, A., Hansson, E., Johnson, R. J., Hogstedt, C., Wegman, D. H., & Jakobsson, K. (2020). Chronic kidney disease of non-traditional origin in Mesoamerica: A disease primarily driven by occupational heat stress. *Revista Panamericana de Salud Pública, 44*, e54. <https://iris.paho.org/handle/10665.2/51826>
+
+Wickham, H. (2016). *ggplot2: Elegant graphics for data analysis* (2.ª ed.). Springer. <https://ggplot2-book.org>
+
+Wickham, H., Çetinkaya-Rundel, M., & Grolemund, G. (2023). *R for data science: Import, tidy, transform, visualize, and model data* (2.ª ed.). O'Reilly Media. <https://r4ds.hadley.nz>
+
+Xie, Y., Cheng, J., & Tan, X. (s. f.). *DT: A wrapper of the JavaScript library «DataTables»* \[Paquete de R\]. <https://CRAN.R-project.org/package=DT>
+:::
+
+# Declaración de uso de asistentes de IA {.unnumbered}
+
+Conforme a los lineamientos del curso, se utilizaron dos asistentes de inteligencia artificial:
+
+ 
+- **Claude (Anthropic)**, en la corrección de la tarea 3 reorganización del código, delimitación al territorio continental, explicación de mensajes de error, apoyo en el desarrollo del código de preparación de datos, gráficos y mapas, y formato APA 7 de las referencias.
+
+La autora revisó y verificó los resultados, comprende el código entregado y lo adaptó.
