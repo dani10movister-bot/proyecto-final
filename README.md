@@ -9,7 +9,7 @@ Esta aplicación web interactiva estima el índice de calor diurno de los 84 can
 ## Enlaces
 
 - **Aplicación (shinyapps.io):** \https://damoya.shinyapps.io/Proyecto_final/
-  
+-**Repositorio:  https://github.com/dani10movister-bot/proyecto-final
 
 ## Estructura
 
