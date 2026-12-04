@@ -29,4 +29,4 @@ proyecto-final/
 
 ## Declaración de uso de asistentes de IA
 
-- **Claude (Anthropic):**explicación de mensajes de error, apoyo en el desarrollo del código y formato APA 7 de las referencias en las tareas 2 y 3. La autora revisó y probó el código, verificó los resultados y puede explicar cada parte de la aplicación.
+- **Claude (Anthropic):**explicación de mensajes de error, apoyo en el desarrollo del código y formato APA 7 de las referencias, corrección de errores en la tarea 3. La autora revisó y probó el código, verificó los resultados y puede explicar cada parte de la aplicación.
